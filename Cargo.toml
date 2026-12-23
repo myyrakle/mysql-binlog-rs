@@ -2,23 +2,18 @@
 name = "rust_mysql"
 version = "0.1.0"
 edition = "2021"
+description = "MySQL replication (binlog) client and CDC engine in pure Rust"
 
+# 프로토콜, 인증(SHA1/SHA256/RSA), CRC32, JSON, binlog 디코딩은 모두 직접 구현.
+# 아래 의존성은 선택 기능용이며 `--no-default-features` 로 빌드하면 외부 크레이트가 하나도 없다.
 [dependencies]
-tokio = { version = "1", features = ["full"] }
-mysql_async = "0.33"
-bytes = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "1"
-tracing = "0.1"
-tracing-subscriber = "0.3"
-uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
-parking_lot = "0.12"
-regex = "1"
-byteorder = "1"
-md5 = "0.7"
-sha1 = "0.10"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+ruzstd = { version = "0.9.1", optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
 
-[dev-dependencies]
-tokio-test = "0.4"
+[features]
+default = ["tls", "zstd"]
+# TLS 연결 (rustls + ring, 시스템 OpenSSL 불필요)
+tls = ["dep:rustls", "dep:webpki-roots"]
+# binlog_transaction_compression=ON 의 ZSTD 압축 트랜잭션 해제 (순수 Rust 디코더)
+zstd = ["dep:ruzstd"]

@@ -20,6 +20,7 @@ services:
       --log-bin=mysql-bin
       --binlog-format=ROW
       --binlog-row-image=FULL
+      --binlog-row-metadata=FULL
       --gtid-mode=ON
       --enforce-gtid-consistency=ON
       --log-replica-updates=ON

@@ -1,93 +1,91 @@
-/// MySQL CDC 엔진 사용 예제
-///
-/// 이 프로그램은 MySQL 데이터베이스의 변경 데이터를 캡처하고 처리합니다.
-use rust_mysql::cdc_engine::{CdcConfig, CdcEngine, SnapshotMode};
-use rust_mysql::connection::ConnectionConfig;
+//! MySQL CDC 실행 예제
+//!
+//! 변경 이벤트를 JSON 한 줄씩 표준 출력으로 내보내고, 커밋 오프셋을 파일에 저장한다.
+//! 재실행하면 저장된 오프셋부터 이어서 읽는다.
+//!
+//! 환경 변수: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME (대상 DB, 쉼표 구분),
+//!            CDC_SERVER_ID, CDC_SNAPSHOT (initial|initial_only|schema_only|never),
+//!            CDC_OFFSET_FILE (기본 ./cdc.offset),
+//!            DB_SSL_MODE (disabled|preferred|required|verify_ca|verify_identity),
+//!            DB_SSL_CA, DB_SSL_CERT, DB_SSL_KEY (PEM 파일 경로)
+
+use rust_mysql::protocol::SslOptions;
+use rust_mysql::{BinlogOffset, CdcConfig, CdcEngine, CdcMessage, ConnectOptions, SnapshotMode};
 use std::env;
-use tracing::info;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 로깅 초기화
-    tracing_subscriber::fmt::init();
-
-    // 연결 설정
-    let config = CdcConfig {
-        connection: ConnectionConfig {
-            hostname: env::var("DB_HOST").unwrap_or_else(|_| "localhost".to_string()),
-            port: env::var("DB_PORT")
-                .unwrap_or_else(|_| "3306".to_string())
-                .parse()
-                .unwrap_or(3306),
-            username: env::var("DB_USER").unwrap_or_else(|_| "root".to_string()),
-            password: env::var("DB_PASSWORD").unwrap_or_else(|_| "rootpassword".to_string()),
-            database: Some(env::var("DB_NAME").unwrap_or_else(|_| "testdb".to_string())),
-            server_id: 1,
-            timeout: std::time::Duration::from_secs(30),
-        },
-        databases: vec!["test".to_string()],
-        tables: None,
-        snapshot_mode: SnapshotMode::Initial,
-        include_ddl: true,
-        gtid_filter: None,
-    };
-
-    info!("Starting MySQL CDC Engine");
-    info!(
-        "Connecting to {}:{}",
-        config.connection.hostname, config.connection.port
-    );
-
-    // CDC 엔진 생성 및 시작
-    let mut engine = CdcEngine::new(config);
-    engine.start().await?;
-
-    info!("CDC Engine started successfully");
-
-    // 스냅샷 처리
-    let _snapshot_rx = engine.snapshot().await?;
-    info!("Snapshot phase started");
-
-    // Binlog 스트리밍
-    let mut binlog_rx = engine.stream_binlog().await?;
-    info!("Binlog streaming started");
-
-    // 변경 이벤트 처리 (간단한 예제)
-    info!("Listening for change events...");
-
-    // 실제 구현에서는:
-    // - _snapshot_rx와 _binlog_rx에서 이벤트를 수신
-    // - ChangeEvent를 처리 (Kafka, 파일, 데이터베이스 등으로 전송)
-    // - 오프셋 관리
-    while let Some(event) = binlog_rx.recv().await {
-        info!("Received change event: {:?}", event);
-    }
-
-    Ok(())
+fn env_or(key: &str, default: &str) -> String {
+    env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-/// CDC 통합 테스트 예제
-#[cfg(test)]
-mod integration_tests {
-    use rust_mysql::{cdc_engine, connection};
-
-    use super::*;
-
-    #[tokio::test]
-    #[ignore] // 실제 MySQL 연결 필요
-    async fn test_cdc_engine_initialization() -> Result<(), Box<dyn std::error::Error>> {
-        let config = CdcConfig {
-            connection: connection::ConnectionConfig::new("localhost", "root"),
-            databases: vec!["test".to_string()],
-            tables: None,
-            snapshot_mode: cdc_engine::SnapshotMode::Never,
-            include_ddl: false,
-            gtid_filter: None,
-        };
-
-        let mut engine = CdcEngine::new(config);
-        // engine.start().await?; // 실제 테스트 시 활성화
-
-        Ok(())
+/// DB_SSL_* 환경 변수로 TLS 옵션 구성
+fn ssl_from_env() -> rust_mysql::Result<SslOptions> {
+    let mut ssl = SslOptions::default();
+    if let Ok(mode) = env::var("DB_SSL_MODE") {
+        ssl.mode = mode.parse()?;
     }
+    ssl.ca = env::var("DB_SSL_CA").ok().map(Into::into);
+    ssl.cert = env::var("DB_SSL_CERT").ok().map(Into::into);
+    ssl.key = env::var("DB_SSL_KEY").ok().map(Into::into);
+    Ok(ssl)
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {}", e);
+        std::process::exit(1);
+    }
+}
+
+fn run() -> rust_mysql::Result<()> {
+    let offset_file = env_or("CDC_OFFSET_FILE", "cdc.offset");
+    let start_offset = BinlogOffset::load(&offset_file)?;
+
+    let snapshot_mode = match env_or("CDC_SNAPSHOT", "initial").as_str() {
+        "initial_only" => SnapshotMode::InitialOnly,
+        "schema_only" => SnapshotMode::SchemaOnly,
+        "never" => SnapshotMode::Never,
+        _ => SnapshotMode::Initial,
+    };
+
+    let config = CdcConfig {
+        connect: ConnectOptions {
+            host: env_or("DB_HOST", "localhost"),
+            port: env_or("DB_PORT", "3306").parse().unwrap_or(3306),
+            user: env_or("DB_USER", "root"),
+            password: env_or("DB_PASSWORD", "rootpassword"),
+            ssl: ssl_from_env()?,
+            ..Default::default()
+        },
+        server_id: env_or("CDC_SERVER_ID", "65535").parse().unwrap_or(65535),
+        databases: env_or("DB_NAME", "testdb")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        snapshot_mode,
+        start_offset: start_offset.clone(),
+        ..Default::default()
+    };
+
+    if let Some(off) = &start_offset {
+        eprintln!(
+            "resuming from {} (gtid: {})",
+            off.binlog_position, off.gtid_set
+        );
+    }
+
+    let mut engine = CdcEngine::new(config);
+    let res = engine.run(|msg| {
+        match msg {
+            CdcMessage::Change(event) => println!("{}", event.to_json()),
+            // 트랜잭션 경계마다 오프셋 저장 → 재시작 시 정확히 이어서 읽음
+            CdcMessage::Commit(offset) => offset.save(&offset_file)?,
+        }
+        Ok(())
+    });
+    for w in engine.warnings() {
+        eprintln!("warning: {}", w);
+    }
+    res
 }
