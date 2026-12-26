@@ -3,6 +3,16 @@ name = "rust_mysql"
 version = "0.1.0"
 edition = "2021"
 description = "MySQL replication (binlog) client and CDC engine in pure Rust"
+license = "MIT" 
+authors = ["myyrakle <sssang97@naver.com>"]
+keywords = ["mysql"] 
+include = ["src/*", "Cargo.toml"]
+exclude = []
+readme = "README.md" 
+repository = "https://github.com/myyrakle/mysql-binlog-rs"
+documentation = "https://github.com/myyrakle/mysql-binlog-rs/blob/master/README.md"
+homepage = "https://github.com/myyrakle/mysql-binlog-rs/blob/master/README.md"
+
 
 # 프로토콜, 인증(SHA1/SHA256/RSA), CRC32, JSON, binlog 디코딩은 모두 직접 구현.
 # 아래 의존성은 선택 기능용이며 `--no-default-features` 로 빌드하면 외부 크레이트가 하나도 없다.
